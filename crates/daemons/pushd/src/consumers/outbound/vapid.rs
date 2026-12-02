@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use crate::utils::Consumer;
 
@@ -12,7 +12,7 @@ use lapin::{message::Delivery, Channel as AMQPChannel, Connection};
 use revolt_database::{events::rabbit::*, util::format_display_name, Database};
 use web_push::{
     ContentEncoding, IsahcWebPushClient, SubscriptionInfo, SubscriptionKeys, Urgency,
-    VapidSignatureBuilder, WebPushClient, WebPushError, WebPushMessageBuilder,
+    VapidSignatureBuilder, WebPushClient, WebPushError, WebPushMessage, WebPushMessageBuilder,
 };
 
 /// Host portion of a push endpoint, for log context.
@@ -29,11 +29,46 @@ fn endpoint_host(endpoint: &str) -> &str {
         .unwrap_or("unknown")
 }
 
-/// Largest payload we hand to the web push library. It rejects any plaintext
-/// payload over 3052 bytes (`PayloadTooLarge`, reported as "Maximum allowed
-/// payload size is 3070 characters"), and a long message used to fail there so
-/// the member silently got no notification (seen 2026-09-30).
-const MAX_PUSH_PAYLOAD_BYTES: usize = 3000;
+/// Largest payload we send. Two limits apply, and both are reported as "Maximum
+/// allowed payload size is 3070 characters":
+/// - the web push library rejects any plaintext over 3052 bytes (seen 2026-09-30);
+/// - Mozilla answers 413 for Firefox on Android when the encrypted message, as
+///   base64, is over 4096 characters. Encryption pads the plaintext up to the
+///   next multiple of 128 bytes and adds 102, so the real ceiling is 2943: one
+///   byte more pads to 3072 and is refused. (Payloads just under the old cap of
+///   3000 were refused 8 times, 2026-11-17 to 11-27.)
+const MAX_PUSH_PAYLOAD_BYTES: usize = 2900;
+
+/// How long to wait before each new attempt when a push could not be delivered
+/// to the push service. The queue is consumed without acknowledgements, so a
+/// push that is given up on here is lost for good.
+const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
+
+/// Longest wait we accept when the push service itself says when to come back.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
+
+/// How long to wait before trying again after `err`, or `None` when trying again
+/// cannot help or `failures` attempts are already enough.
+///
+/// Only failures of the connection or of the push service are retried. A dropped
+/// connection surfaces as `Unspecified` ("An unknown error happened encrypting
+/// the message", which is misleading): it fails every push in flight to that
+/// service at once, 9 of them on 2026-11-27.
+fn retry_delay(err: &WebPushError, failures: usize) -> Option<Duration> {
+    let delay = *RETRY_DELAYS.get(failures.checked_sub(1)?)?;
+
+    match err {
+        WebPushError::Unspecified | WebPushError::IoError => Some(delay),
+        WebPushError::ServerError(retry_after) => {
+            Some(delay.max(retry_after.unwrap_or_default().min(MAX_RETRY_AFTER)))
+        }
+        _ => None,
+    }
+}
 
 /// Length of the notification text kept when a payload is still too big after
 /// everything the service worker does not read has been dropped.
@@ -112,6 +147,39 @@ pub struct VapidOutboundConsumer {
     channel: Arc<AMQPChannel>,
     client: IsahcWebPushClient,
     pkey: Arc<Vec<u8>>,
+}
+
+impl VapidOutboundConsumer {
+    /// Sign and encrypt one push for one device.
+    fn build_message(
+        &self,
+        subscription: &SubscriptionInfo,
+        payload: &[u8],
+    ) -> Result<WebPushMessage, WebPushError> {
+        let signature = VapidSignatureBuilder::from_pem(
+            std::io::Cursor::new(self.pkey.as_ref()),
+            subscription,
+        )?
+        .build()?;
+
+        let mut builder = WebPushMessageBuilder::new(subscription);
+        builder.set_vapid_signature(signature);
+
+        // Without an Urgency header the push service treats a message as
+        // "normal", and Android holds normal messages while the phone is idle
+        // (Doze) - measured 2026-09-24: Google accepted a mention for a
+        // member's Pixel and nothing showed on the phone. Every push we send
+        // is a person-directed notification the member expects now.
+        builder.set_urgency(Urgency::High);
+
+        // aes128gcm (RFC 8291) is the standard content encoding and the only one
+        // Microsoft's WNS accepts — the legacy `AesGcm` draft encoding makes WNS
+        // reject every push with 400 Bad Request. Google and Mozilla tolerate the
+        // old encoding, which is why this only ever showed up on Windows clients.
+        builder.set_payload(ContentEncoding::Aes128Gcm, payload);
+
+        builder.build()
+    }
 }
 
 #[async_trait]
@@ -238,38 +306,43 @@ impl Consumer for VapidOutboundConsumer {
             }
         };
 
-        let signature = VapidSignatureBuilder::from_pem(
-            std::io::Cursor::new(self.pkey.as_ref()),
-            &subscription,
-        )?
-        .build()?;
+        let mut failures = 0;
 
-        let mut builder = WebPushMessageBuilder::new(&subscription);
-        builder.set_vapid_signature(signature);
+        let result = loop {
+            // Built again for every attempt: sending consumes the message.
+            let msg = self
+                .build_message(&subscription, payload_body.as_bytes())
+                .map_err(|err| {
+                    anyhow!(
+                        "web push message could not be built for user {} session {}: {}",
+                        payload.user_id,
+                        payload.session_id,
+                        err
+                    )
+                })?;
 
-        // Without an Urgency header the push service treats a message as
-        // "normal", and Android holds normal messages while the phone is idle
-        // (Doze) - measured 2026-09-24: Google accepted a mention for a
-        // member's Pixel and nothing showed on the phone. Every push we send
-        // is a person-directed notification the member expects now.
-        builder.set_urgency(Urgency::High);
+            let Err(err) = self.client.send(msg).await else {
+                break Ok(());
+            };
 
-        // aes128gcm (RFC 8291) is the standard content encoding and the only one
-        // Microsoft's WNS accepts — the legacy `AesGcm` draft encoding makes WNS
-        // reject every push with 400 Bad Request. Google and Mozilla tolerate the
-        // old encoding, which is why this only ever showed up on Windows clients.
-        builder.set_payload(ContentEncoding::Aes128Gcm, payload_body.as_bytes());
+            failures += 1;
+            let Some(delay) = retry_delay(&err, failures) else {
+                break Err(err);
+            };
 
-        let msg = builder.build().map_err(|err| {
-            anyhow!(
-                "web push message could not be built for user {} session {}: {}",
+            log::warn!(
+                "Web push to {} failed for user {} session {} (attempt {}): {}; trying again in {:?}",
+                endpoint_host(&subscription.endpoint),
                 payload.user_id,
                 payload.session_id,
-                err
-            )
-        })?;
+                failures,
+                err,
+                delay
+            );
+            tokio::time::sleep(delay).await;
+        };
 
-        match self.client.send(msg).await {
+        match result {
             // The subscription is genuinely dead: the credentials are rejected, or
             // the push service says the endpoint is gone. Drop it — the client will
             // re-subscribe on next load.
@@ -304,9 +377,19 @@ impl Consumer for VapidOutboundConsumer {
 
                 return Err(err.into());
             }
-            res => {
-                res?;
-
+            // Given up on. Say whose notification was lost and where it was going:
+            // the bare error names neither.
+            Err(err) => {
+                bail!(
+                    "Web push to {} for user {} session {} lost after {} attempt(s): {}",
+                    endpoint_host(&subscription.endpoint),
+                    payload.user_id,
+                    payload.session_id,
+                    failures,
+                    err
+                );
+            }
+            Ok(()) => {
                 // Success used to leave no trace, so "never sent" and "sent and
                 // lost on the device" looked the same in the logs.
                 log::info!(
@@ -376,6 +459,49 @@ mod tests {
         let out = truncate_chars(&"é".repeat(400), 300);
         assert_eq!(out.chars().count(), 301);
         assert!(out.ends_with('…'));
+    }
+
+    #[test]
+    fn largest_payload_fits_mozillas_limit_once_encrypted() {
+        // padded to the next multiple of 128 (always at least one byte), then an
+        // 86 byte header and a 16 byte tag
+        let encrypted = (MAX_PUSH_PAYLOAD_BYTES / 128 + 1) * 128 + 86 + 16;
+        assert!((encrypted * 4).div_ceil(3) <= 4096);
+    }
+
+    #[test]
+    fn dropped_connections_are_retried_then_given_up_on() {
+        for (i, delay) in RETRY_DELAYS.iter().enumerate() {
+            assert_eq!(retry_delay(&WebPushError::Unspecified, i + 1), Some(*delay));
+        }
+        assert_eq!(
+            retry_delay(&WebPushError::Unspecified, RETRY_DELAYS.len() + 1),
+            None
+        );
+    }
+
+    #[test]
+    fn retry_after_is_respected_but_capped() {
+        let after = |secs| WebPushError::ServerError(Some(Duration::from_secs(secs)));
+        assert_eq!(retry_delay(&after(20), 1), Some(Duration::from_secs(20)));
+        assert_eq!(retry_delay(&after(9999), 1), Some(MAX_RETRY_AFTER));
+        assert_eq!(
+            retry_delay(&WebPushError::ServerError(None), 1),
+            Some(RETRY_DELAYS[0])
+        );
+    }
+
+    #[test]
+    fn refusals_are_not_retried() {
+        for err in [
+            WebPushError::EndpointNotValid,
+            WebPushError::EndpointNotFound,
+            WebPushError::Unauthorized,
+            WebPushError::PayloadTooLarge,
+            WebPushError::BadRequest(None),
+        ] {
+            assert_eq!(retry_delay(&err, 1), None);
+        }
     }
 
     #[test]

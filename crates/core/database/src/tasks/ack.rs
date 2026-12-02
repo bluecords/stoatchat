@@ -32,6 +32,25 @@ pub enum AckEvent {
     },
 }
 
+impl AckEvent {
+    /// What this event is, for the log: ids only. The event itself carries the
+    /// full text of the messages (direct messages included), so it must never be
+    /// logged with `{:?}`.
+    fn describe(&self) -> String {
+        match self {
+            AckEvent::ProcessMessage { messages } => format!(
+                "ProcessMessage [{}]",
+                messages
+                    .iter()
+                    .map(|(_, message, _, _)| message.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            AckEvent::AckMessage { id } => format!("AckMessage {id}"),
+        }
+    }
+}
+
 /// Task information
 struct Data {
     /// Channel to ack
@@ -259,9 +278,9 @@ pub async fn worker(db: Database, amqp: AMQP) {
 
                 if let Err(err) = handle_ack_event(&event, &db, &amqp, user, channel).await {
                     revolt_config::capture_error(&err);
-                    error!("{err:?} for {event:?}. ({user:?}, {channel})");
+                    error!("{err:?} for {}. ({user:?}, {channel})", event.describe());
                 } else {
-                    info!("User {user:?} ack in {channel} with {event:?}");
+                    info!("User {user:?} ack in {channel} with {}", event.describe());
                 }
             }
         }
