@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.38.3](https://github.com/bluecords/stoatchat/compare/v0.38.2...v0.38.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **push:** retry pushes lost to dropped connections; keep message text out of the log ([#136](https://github.com/bluecords/stoatchat/issues/136)) ([0e26bbd](https://github.com/bluecords/stoatchat/commit/0e26bbde9dda3430cca982a0ca22482490e4ae6c))
+
 ## [0.38.2](https://github.com/bluecords/stoatchat/compare/v0.38.1...v0.38.2) (2026-11-11)
 
 
