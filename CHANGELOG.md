@@ -1,5 +1,130 @@
 # Changelog
 
+## [0.38.3](https://github.com/bluecords/stoatchat/compare/v0.38.2...v0.38.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **push:** retry pushes lost to dropped connections; keep message text out of the log ([#136](https://github.com/bluecords/stoatchat/issues/136)) ([0e26bbd](https://github.com/bluecords/stoatchat/commit/0e26bbde9dda3430cca982a0ca22482490e4ae6c))
+
+## [0.38.2](https://github.com/bluecords/stoatchat/compare/v0.38.1...v0.38.2) (2026-11-11)
+
+
+### Bug Fixes
+
+* **messages:** check mass-mention permission against the stored user ([#134](https://github.com/bluecords/stoatchat/issues/134)) ([790a5f3](https://github.com/bluecords/stoatchat/commit/790a5f3b67213bbb49b6bd9f0a805691b18be06f))
+
+## [0.38.1](https://github.com/bluecords/stoatchat/compare/v0.38.0...v0.38.1) (2026-11-10)
+
+
+### Bug Fixes
+
+* **pushd:** a role mention adds a mention badge, like [@everyone](https://github.com/everyone) ([#132](https://github.com/bluecords/stoatchat/issues/132)) ([6002cc0](https://github.com/bluecords/stoatchat/commit/6002cc002091398e7de8a9360779d63c1c5acad9))
+
+## [0.38.0](https://github.com/bluecords/stoatchat/compare/v0.37.5...v0.38.0) (2026-11-06)
+
+
+### Features
+
+* **permissions:** record who changes permissions, roles and categories ([#129](https://github.com/bluecords/stoatchat/issues/129)) ([71098e4](https://github.com/bluecords/stoatchat/commit/71098e4d694fda1d779c78f2d5d58d0b623afbd1))
+
+
+### Bug Fixes
+
+* **january:** build embeds for Amazon product links behind the captcha ([#130](https://github.com/bluecords/stoatchat/issues/130)) ([7368f75](https://github.com/bluecords/stoatchat/commit/7368f75a165a4768e94f5d6f026ef2d44b5e4741))
+
+## [0.37.5](https://github.com/bluecords/stoatchat/compare/v0.37.4...v0.37.5) (2026-11-03)
+
+
+### Bug Fixes
+
+* **email:** put verify, reset and deletion links on their own line ([#127](https://github.com/bluecords/stoatchat/issues/127)) ([51320fa](https://github.com/bluecords/stoatchat/commit/51320fab1c62726a06a0b51a53531af048263f2b))
+
+## [0.37.4](https://github.com/bluecords/stoatchat/compare/v0.37.3...v0.37.4) (2026-10-30)
+
+
+### Bug Fixes
+
+* **pushd:** send web push to every subscribed session, do not skip connected ones ([#125](https://github.com/bluecords/stoatchat/issues/125)) ([68bad1f](https://github.com/bluecords/stoatchat/commit/68bad1f58d85d60fd6e711a076de23f5413a9925))
+
+## [0.37.3](https://github.com/bluecords/stoatchat/compare/v0.37.2...v0.37.3) (2026-10-24)
+
+
+### Bug Fixes
+
+* **ci:** build the voice-ingress image from this fork ([#123](https://github.com/bluecords/stoatchat/issues/123)) ([fd5c043](https://github.com/bluecords/stoatchat/commit/fd5c0438ae804fb3ca7cf0439ef6026f8597223b))
+
+## [0.37.2](https://github.com/bluecords/stoatchat/compare/v0.37.1...v0.37.2) (2026-10-24)
+
+
+### Bug Fixes
+
+* **voice:** clear everyone still listed when a call room finishes ([#121](https://github.com/bluecords/stoatchat/issues/121)) ([6c82c22](https://github.com/bluecords/stoatchat/commit/6c82c22600c0ce6c44fd72ae78c7dd9ba9fde5b5))
+
+## [0.37.1](https://github.com/bluecords/stoatchat/compare/v0.37.0...v0.37.1) (2026-10-24)
+
+
+### Bug Fixes
+
+* **voice:** remove the target member from the call, not the requester ([#119](https://github.com/bluecords/stoatchat/issues/119)) ([70bfff8](https://github.com/bluecords/stoatchat/commit/70bfff89857b3e98d2785da036c554fc7239715a))
+
+## [0.37.0](https://github.com/bluecords/stoatchat/compare/v0.36.1...v0.37.0) (2026-10-23)
+
+
+### Features
+
+* **notifications:** admin notification defaults (server-wide and per channel) ([#116](https://github.com/bluecords/stoatchat/issues/116)) ([c59796a](https://github.com/bluecords/stoatchat/commit/c59796a830646ad0891506ea6eda393a83d66781))
+
+## [0.36.1](https://github.com/bluecords/stoatchat/compare/v0.36.0...v0.36.1) (2026-10-23)
+
+
+### Bug Fixes
+
+* **pushd:** [@everyone](https://github.com/everyone) only reaches people who can see the channel ([#114](https://github.com/bluecords/stoatchat/issues/114)) ([4104580](https://github.com/bluecords/stoatchat/commit/4104580a20eefe0222805cbec977865bd87e6dfd))
+
+## [0.36.0](https://github.com/bluecords/stoatchat/compare/v0.35.0...v0.36.0) (2026-10-23)
+
+
+### Features
+
+* **push:** phone alerts follow a category's notification level and mute ([#112](https://github.com/bluecords/stoatchat/issues/112)) ([e539a0b](https://github.com/bluecords/stoatchat/commit/e539a0bf5a525c94bbba8a25fc2cbd12a2676dd8))
+
+## [0.35.0](https://github.com/bluecords/stoatchat/compare/v0.34.1...v0.35.0) (2026-10-22)
+
+
+### Features
+
+* **categories:** categories carry permissions that their channels inherit ([#110](https://github.com/bluecords/stoatchat/issues/110)) ([351b8b2](https://github.com/bluecords/stoatchat/commit/351b8b2f70edf157c66a30a22242e915d4d696ee))
+
+## [0.34.1](https://github.com/bluecords/stoatchat/compare/v0.34.0...v0.34.1) (2026-10-16)
+
+
+### Bug Fixes
+
+* **embeds:** retry Facebook/Instagram preview fetches that come back empty ([#107](https://github.com/bluecords/stoatchat/issues/107)) ([c0ee5aa](https://github.com/bluecords/stoatchat/commit/c0ee5aaa0ac5557276ce0d66fc1ad042a719426c))
+
+## [0.34.0](https://github.com/bluecords/stoatchat/compare/v0.33.0...v0.34.0) (2026-10-11)
+
+
+### Features
+
+* **servers:** last_seen on the admin member-attribution route ([#105](https://github.com/bluecords/stoatchat/issues/105)) ([0390559](https://github.com/bluecords/stoatchat/commit/0390559610ab1bd122ed72e0b75d5a02c5cb72b4))
+
+## [0.33.0](https://github.com/bluecords/stoatchat/compare/v0.32.1...v0.33.0) (2026-10-10)
+
+
+### Features
+
+* **delta:** finish a Discord claim's migration natively on Confirm ([#102](https://github.com/bluecords/stoatchat/issues/102)) ([3dcb8c9](https://github.com/bluecords/stoatchat/commit/3dcb8c9252dd7259d8d5d19033a802f2751272f2))
+* **push:** members who chose "All Messages" for a channel also get a push for it ([#103](https://github.com/bluecords/stoatchat/issues/103)) ([e6d959c](https://github.com/bluecords/stoatchat/commit/e6d959c1df553934bf43256aa345bfea3dc478c0))
+
+## [0.32.1](https://github.com/bluecords/stoatchat/compare/v0.32.0...v0.32.1) (2026-10-08)
+
+
+### Bug Fixes
+
+* **pushd:** friend-request web push links to the Friends page ([#100](https://github.com/bluecords/stoatchat/issues/100)) ([f637bb9](https://github.com/bluecords/stoatchat/commit/f637bb9c544b1aa220db812886c8316c4b57319f))
+
 ## [0.32.0](https://github.com/bluecords/stoatchat/compare/v0.31.0...v0.32.0) (2026-10-03)
 
 

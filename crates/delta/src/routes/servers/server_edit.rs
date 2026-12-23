@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use authifier::models::{totp::Totp, Account, ValidatedTicket};
 use revolt_database::{
     util::{permissions::DatabasePermissionQuery, reference::Reference},
-    Database, File, PartialServer, User,
+    Category, Database, File, PartialServer, PermissionAuditEntry, Server, User,
 };
 use revolt_models::v0;
 use revolt_permissions::{calculate_server_permissions, ChannelPermission};
@@ -42,6 +42,7 @@ pub async fn edit(
         && data.banner.is_none()
         && data.system_messages.is_none()
         && data.categories.is_none()
+        && data.notification_defaults.is_none()
         // && data.nsfw.is_none()
         && data.flags.is_none()
         && data.analytics.is_none()
@@ -56,6 +57,7 @@ pub async fn edit(
         || data.icon.is_some()
         || data.banner.is_some()
         || data.system_messages.is_some()
+        || data.notification_defaults.is_some()
         || data.analytics.is_some()
         || !data.remove.is_empty()
     {
@@ -66,6 +68,50 @@ pub async fn edit(
     // roles/permissions directly.
     if data.class_defaults.is_some() {
         permissions.throw_if_lacking_channel_permission(ChannelPermission::ManagePermissions)?;
+    }
+
+    // Categories now carry permissions, so reshaping one that has any is a
+    // permission change, not a cosmetic one: moving a channel out of a locked
+    // category would make it public, removing categories would wipe the
+    // permissions, and swapping ids would move them onto other channels.
+    // Renaming and reordering stay with Manage Channel.
+    let has_overrides = |category: &Category| {
+        category
+            .default_permissions
+            .is_some_and(|field| field.a != 0 || field.d != 0)
+            || category
+                .role_permissions
+                .values()
+                .any(|field| field.a != 0 || field.d != 0)
+    };
+
+    let stored_overridden: Vec<&Category> = server
+        .categories
+        .iter()
+        .flatten()
+        .filter(|category| has_overrides(category))
+        .collect();
+
+    if !stored_overridden.is_empty() {
+        let removing = data.remove.contains(&v0::FieldsServer::Categories);
+
+        let reshaping = data.categories.as_ref().is_some_and(|incoming| {
+            stored_overridden.iter().any(|stored| {
+                match incoming.iter().find(|category| category.id == stored.id) {
+                    None => true,
+                    Some(new) => {
+                        let old_channels: HashSet<&String> = stored.channels.iter().collect();
+                        let new_channels: HashSet<&String> = new.channels.iter().collect();
+                        old_channels != new_channels
+                    }
+                }
+            })
+        });
+
+        if removing || reshaping {
+            permissions
+                .throw_if_lacking_channel_permission(ChannelPermission::ManagePermissions)?;
+        }
     }
 
     // Check we are the server owner or privileged if changing sensitive fields
@@ -97,6 +143,7 @@ pub async fn edit(
         icon,
         banner,
         categories,
+        notification_defaults,
         system_messages,
         flags,
         // nsfw,
@@ -111,6 +158,7 @@ pub async fn edit(
         name,
         description,
         categories: categories.map(|v| v.into_iter().map(Into::into).collect()),
+        notification_defaults: notification_defaults.map(Into::into),
         system_messages: system_messages.map(Into::into),
         flags,
         // nsfw,
@@ -144,9 +192,41 @@ pub async fn edit(
         }
     }
 
+    // Notification defaults: only known levels, and only this server's channels
+    if let Some(defaults) = &partial.notification_defaults {
+        if defaults
+            .server
+            .as_deref()
+            .is_some_and(|level| !matches!(level, "all" | "mention"))
+        {
+            return Err(create_error!(InvalidOperation));
+        }
+
+        for (channel_id, level) in &defaults.channels {
+            if !matches!(level.as_str(), "all" | "mention" | "none")
+                || !server.channels.contains(channel_id)
+            {
+                return Err(create_error!(InvalidOperation));
+            }
+        }
+    }
+
     if let Some(categories) = &mut partial.categories {
         let mut channel_ids = HashSet::new();
         for category in categories {
+            // Permissions are edited through their own routes (and need
+            // ManagePermissions). This route takes the whole list, and a client
+            // that renames or reorders sends categories back without them, so
+            // never let it set or wipe them: keep what is stored.
+            let stored = server
+                .categories
+                .as_ref()
+                .and_then(|list| list.iter().find(|c| c.id == category.id));
+            category.default_permissions = stored.and_then(|c| c.default_permissions);
+            category.role_permissions = stored
+                .map(|c| c.role_permissions.clone())
+                .unwrap_or_default();
+
             for channel in &category.channels {
                 if channel_ids.contains(channel) {
                     return Err(create_error!(InvalidOperation));
@@ -188,9 +268,83 @@ pub async fn edit(
         partial.owner = Some(server.owner.clone());
     }
 
+    let class_defaults_before = audit_class_defaults(&server);
+    let categories_before = audit_category_of(&server);
+
     server
         .update(db, partial, remove.into_iter().map(Into::into).collect())
         .await?;
 
+    let class_defaults_after = audit_class_defaults(&server);
+    if class_defaults_after != class_defaults_before {
+        PermissionAuditEntry::new(&server.id, &user, "class_defaults", &server.id)
+            .target_name(Some(server.name.clone()))
+            .change(Some(class_defaults_before), Some(class_defaults_after))
+            .record(db)
+            .await;
+    }
+
+    // A channel moving between categories changes what it inherits
+    let categories_after = audit_category_of(&server);
+    for channel_id in &server.channels {
+        let before = categories_before.get(channel_id).cloned();
+        let after = categories_after.get(channel_id).cloned();
+        if before != after {
+            let name = match Reference::from_unchecked(channel_id).as_channel(db).await {
+                Ok(channel) => PermissionAuditEntry::channel_name(&channel),
+                Err(_) => None,
+            };
+
+            PermissionAuditEntry::new(&server.id, &user, "channel_category", channel_id)
+                .target_name(name)
+                .change(before, after)
+                .record(db)
+                .await;
+        }
+    }
+
     Ok(Json(server.into()))
+}
+
+/// Class defaults in readable form, for the audit entry. Keys are sorted so
+/// the same settings always read the same: a `HashMap` serializes in random
+/// order, and serde_json keeps insertion order in this build.
+fn audit_class_defaults(server: &Server) -> String {
+    fn sorted(value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::Object(map) => {
+                let mut entries: Vec<_> = map.into_iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                serde_json::Value::Object(
+                    entries
+                        .into_iter()
+                        .map(|(key, value)| (key, sorted(value)))
+                        .collect(),
+                )
+            }
+            serde_json::Value::Array(items) => {
+                serde_json::Value::Array(items.into_iter().map(sorted).collect())
+            }
+            other => other,
+        }
+    }
+
+    serde_json::to_value(&server.class_defaults)
+        .map(|value| sorted(value).to_string())
+        .unwrap_or_default()
+}
+
+/// Which category title each channel sits in, for the audit entry
+fn audit_category_of(server: &Server) -> HashMap<String, String> {
+    server
+        .categories
+        .iter()
+        .flatten()
+        .flat_map(|category| {
+            category
+                .channels
+                .iter()
+                .map(move |channel| (channel.clone(), category.title.clone()))
+        })
+        .collect()
 }
