@@ -15,6 +15,47 @@ use revolt_database::{
 use revolt_models::v0::{MessageFlags, PushNotification};
 use revolt_result::ToRevoltError;
 
+/// Keep only the users who can see the channel (anyone missing from `can_see`
+/// is treated as unable to).
+fn only_viewers(
+    users: impl IntoIterator<Item = String>,
+    can_see: &HashMap<String, bool>,
+) -> Vec<String> {
+    users
+        .into_iter()
+        .filter(|user| *can_see.get(user).unwrap_or(&false))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::only_viewers;
+    use std::collections::HashMap;
+
+    #[test]
+    fn only_people_who_can_see_the_channel_are_kept() {
+        let can_see = HashMap::from([
+            ("a".to_string(), true),
+            ("b".to_string(), false),
+            ("c".to_string(), true),
+        ]);
+
+        let kept = only_viewers(
+            ["a", "b", "c", "d"].map(String::from),
+            &can_see,
+        );
+
+        // b cannot see it, d is unknown: both are left out
+        assert_eq!(kept, vec!["a".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn nobody_can_see_means_nobody_is_pinged() {
+        let kept = only_viewers(["a", "b"].map(String::from), &HashMap::new());
+        assert!(kept.is_empty());
+    }
+}
+
 #[derive(Clone)]
 #[allow(unused)]
 pub struct MassMessageConsumer {
@@ -37,11 +78,8 @@ impl MassMessageConsumer {
         {
             let config = revolt_config::config().await;
             for session in sessions {
-                // This device is open right now and gets the message live.
-                if revolt_presence::is_session_connected(&session.id).await {
-                    continue;
-                }
-
+                // Not skipping connected sessions: see message.rs. The client's
+                // service worker drops the push when the app is in front.
                 if let Some(sub) = session.subscription {
                     let mut sendable = PayloadToService {
                         notification: PayloadKind::MessageNotification(push.clone()),
@@ -156,10 +194,15 @@ impl Consumer for MassMessageConsumer {
                             }
                         }
 
-                        let userids: Vec<String> =
-                            chunk.iter().map(|member| member.id.user.clone()).collect();
-
-                        debug!("Userids in chunk: {:?}", userids);
+                        // @everyone is per channel, not per server: only people who
+                        // can see this channel are reached (and badged)
+                        let mut q = query.clone().members(&chunk);
+                        let can_see = q.members_can_see_channel().await;
+                        let userids = only_viewers(
+                            chunk.iter().map(|member| member.id.user.clone()),
+                            &can_see,
+                        );
+                        debug!("Userids in chunk who can see the channel: {:?}", userids);
 
                         if let Err(err) = self
                             .db
@@ -209,22 +252,36 @@ impl Consumer for MassMessageConsumer {
                         }
 
                         let mut q = query.clone().members(&chunk);
-                        let viewing_members: Vec<String> = q
-                            .members_can_see_channel()
-                            .await
-                            .iter()
-                            .filter_map(|(uid, viewable)| {
-                                if *viewable && !existing_mentions.contains(uid) {
-                                    Some(uid.clone())
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect();
+                        let can_see = q.members_can_see_channel().await;
+                        // never badge the author for their own message
+                        let viewing_members = only_viewers(
+                            chunk
+                                .iter()
+                                .map(|member| member.id.user.clone())
+                                .filter(|user| *user != push.message.author),
+                            &can_see,
+                        );
 
                         debug!("viewing members: {:?}", viewing_members);
 
-                        let targets = viewing_members;
+                        // A role mention is a mention: badge it like @everyone does,
+                        // so staff who miss the push still see who called for them.
+                        if let Err(err) = self
+                            .db
+                            .add_mention_to_many_unreads(
+                                push.channel.id(),
+                                &viewing_members,
+                                &[push.message.id.clone()],
+                            )
+                            .await
+                        {
+                            revolt_config::capture_error(&err);
+                        }
+
+                        let targets: Vec<String> = viewing_members
+                            .into_iter()
+                            .filter(|id| !existing_mentions.contains(id))
+                            .collect();
 
                         debug!("targets: {:?}", targets);
 

@@ -1,6 +1,6 @@
 [package]
 name = "revolt-january"
-version = "0.32.0"
+version = "0.38.3"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
@@ -29,6 +29,7 @@ tokio = { workspace = true, features = [] }
 reqwest = { workspace = true, features = ["json"] }
 pdk-ip-filter-lib = "1.8.0"
 url = { workspace = true }
+percent-encoding = "2.3"
 
 # Logging
 tracing = { workspace = true }
